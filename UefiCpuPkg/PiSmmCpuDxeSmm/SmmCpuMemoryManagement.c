@@ -88,6 +88,8 @@ InitializePageTablePool (
   BOOLEAN  WriteProtect;
   BOOLEAN  CetEnabled;
 
+  DEBUG ((DEBUG_ERROR, "[PT] Renew: Pages=%Lu Free=%Lu\n", (UINT64)PoolPages, (UINT64)((mPageTablePool == NULL) ? 0 : mPageTablePool->FreePages)));
+
   //
   // Always reserve at least PAGE_TABLE_POOL_UNIT_PAGES, including one page for
   // header.
@@ -118,16 +120,19 @@ InitializePageTablePool (
   //
   mPageTablePool->FreePages = PoolPages - 1;
   mPageTablePool->Offset    = EFI_PAGES_TO_SIZE (1);
+  DEBUG ((DEBUG_ERROR, "[PT] NewPool: Pages=%Lu Free=%Lu RO=%d\n", (UINT64)PoolPages, (UINT64)mPageTablePool->FreePages, mIsReadOnlyPageTable));
 
   //
   // If page table memory has been marked as RO, mark the new pool pages as read-only.
   //
   if (mIsReadOnlyPageTable) {
+    DEBUG ((DEBUG_ERROR, "[PT] PoolRO begin\n"));
     WRITE_UNPROTECT_RO_PAGES (WriteProtect, CetEnabled);
 
     SmmSetMemoryAttributes ((EFI_PHYSICAL_ADDRESS)(UINTN)Buffer, EFI_PAGES_TO_SIZE (PoolPages), EFI_MEMORY_RO);
 
     WRITE_PROTECT_RO_PAGES (WriteProtect, CetEnabled);
+    DEBUG ((DEBUG_ERROR, "[PT] PoolRO end\n"));
   }
 
   return TRUE;
@@ -174,6 +179,7 @@ AllocatePageTableMemory (
 
   mPageTablePool->Offset    += EFI_PAGES_TO_SIZE (Pages);
   mPageTablePool->FreePages -= Pages;
+  DEBUG ((DEBUG_ERROR, "[PT] Alloc: Pages=%Lu Offset=0x%Lx Free=%Lu\n", (UINT64)Pages, (UINT64)((UINTN)Buffer - (UINTN)mPageTablePool), (UINT64)mPageTablePool->FreePages));
 
   return Buffer;
 }
@@ -268,6 +274,34 @@ GetPageTableEntry (
 
   *PageAttribute = Page4K;
   return &L1PageTable[Index1];
+}
+
+/**
+  Describe the first mapping of an attribute request without logging addresses.
+
+  @param[in] PageTableBase  Root of the page table being updated.
+  @param[in] PagingMode     Paging mode of this table.
+  @param[in] Address        Start of the requested range.
+
+  @return Leaf size or "absent" if the entry is not present.
+**/
+STATIC
+CONST CHAR8 *
+DebugLeafSize (
+  IN UINTN             PageTableBase,
+  IN PAGING_MODE       PagingMode,
+  IN PHYSICAL_ADDRESS  Address
+  )
+{
+  PAGE_ATTRIBUTE  Leaf;
+  UINT64          *Entry;
+
+  Entry = GetPageTableEntry (PageTableBase, PagingMode >= Paging5Level4KB, Address, &Leaf);
+  if ((Entry == NULL) || ((*Entry & IA32_PG_P) == 0)) {
+    return "absent";
+  }
+
+  return (Leaf == Page1G) ? "1G" : ((Leaf == Page2M) ? "2M" : "4K");
 }
 
 /**
@@ -487,9 +521,33 @@ ConvertMemoryPageAttributes (
   Status              = PageTableMap (&PageTableBase, PagingMode, NULL, &PageTableBufferSize, BaseAddress, Length, &PagingAttribute, &PagingAttrMask, IsModified);
 
   if (Status == RETURN_BUFFER_TOO_SMALL) {
+    DEBUG ((
+      DEBUG_ERROR,
+      "[PT] Need: %a Attr=0x%Lx Length=0x%Lx Leaf=%a Required=0x%Lx\n",
+      IsSet ? "Set" : "Clear",
+      Attributes,
+      Length,
+      DebugLeafSize (PageTableBase, PagingMode, BaseAddress),
+      (UINT64)PageTableBufferSize
+      ));
     PageTableBuffer = AllocatePageTableMemory (EFI_SIZE_TO_PAGES (PageTableBufferSize));
     ASSERT (PageTableBuffer != NULL);
+    DEBUG ((
+      DEBUG_ERROR,
+      "[PT] Retry: Leaf=%a Same2MAsPool=%d\n",
+      DebugLeafSize (PageTableBase, PagingMode, BaseAddress),
+      (BaseAddress / SIZE_2MB) == ((UINTN)mPageTablePool / SIZE_2MB)
+      ));
     Status = PageTableMap (&PageTableBase, PagingMode, PageTableBuffer, &PageTableBufferSize, BaseAddress, Length, &PagingAttribute, &PagingAttrMask, IsModified);
+    DEBUG ((
+      DEBUG_ERROR,
+      "[PT] Result: %a Attr=0x%Lx Status=%r Remaining=0x%Lx Leaf=%a\n",
+      IsSet ? "Set" : "Clear",
+      Attributes,
+      Status,
+      (UINT64)PageTableBufferSize,
+      DebugLeafSize (PageTableBase, PagingMode, BaseAddress)
+      ));
   }
 
   if (Status == RETURN_INVALID_PARAMETER) {

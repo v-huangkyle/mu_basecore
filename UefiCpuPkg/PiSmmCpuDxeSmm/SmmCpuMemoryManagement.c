@@ -530,15 +530,41 @@ ConvertMemoryPageAttributes (
       DebugLeafSize (PageTableBase, PagingMode, BaseAddress),
       (UINT64)PageTableBufferSize
       ));
-    PageTableBuffer = AllocatePageTableMemory (EFI_SIZE_TO_PAGES (PageTableBufferSize));
-    ASSERT (PageTableBuffer != NULL);
-    DEBUG ((
-      DEBUG_ERROR,
-      "[PT] Retry: Leaf=%a Same2MAsPool=%d\n",
-      DebugLeafSize (PageTableBase, PagingMode, BaseAddress),
-      (BaseAddress / SIZE_2MB) == ((UINTN)mPageTablePool / SIZE_2MB)
-      ));
-    Status = PageTableMap (&PageTableBase, PagingMode, PageTableBuffer, &PageTableBufferSize, BaseAddress, Length, &PagingAttribute, &PagingAttrMask, IsModified);
+
+    if ((mPageTablePool == NULL) ||
+        (EFI_SIZE_TO_PAGES (PageTableBufferSize) > mPageTablePool->FreePages))
+    {
+      if (!InitializePageTablePool (EFI_SIZE_TO_PAGES (PageTableBufferSize))) {
+        return RETURN_OUT_OF_RESOURCES;
+      }
+
+      //
+      // Making the pool read-only may have split the mapping we need to update.
+      //
+      PageTableBufferSize = 0;
+      Status              = PageTableMap (&PageTableBase, PagingMode, NULL, &PageTableBufferSize, BaseAddress, Length, &PagingAttribute, &PagingAttrMask, IsModified);
+      DEBUG ((
+        DEBUG_ERROR,
+        "[PT] Recheck: Status=%r Required=0x%Lx Leaf=%a Same2MAsPool=%d\n",
+        Status,
+        (UINT64)PageTableBufferSize,
+        DebugLeafSize (PageTableBase, PagingMode, BaseAddress),
+        (BaseAddress / SIZE_2MB) == ((UINTN)mPageTablePool / SIZE_2MB)
+        ));
+    }
+
+    if (Status == RETURN_BUFFER_TOO_SMALL) {
+      PageTableBuffer = AllocatePageTableMemory (EFI_SIZE_TO_PAGES (PageTableBufferSize));
+      ASSERT (PageTableBuffer != NULL);
+      DEBUG ((
+        DEBUG_ERROR,
+        "[PT] Retry: Leaf=%a Same2MAsPool=%d\n",
+        DebugLeafSize (PageTableBase, PagingMode, BaseAddress),
+        (BaseAddress / SIZE_2MB) == ((UINTN)mPageTablePool / SIZE_2MB)
+        ));
+      Status = PageTableMap (&PageTableBase, PagingMode, PageTableBuffer, &PageTableBufferSize, BaseAddress, Length, &PagingAttribute, &PagingAttrMask, IsModified);
+    }
+
     DEBUG ((
       DEBUG_ERROR,
       "[PT] Result: %a Attr=0x%Lx Status=%r Remaining=0x%Lx Leaf=%a\n",
